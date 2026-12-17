@@ -25,19 +25,27 @@
   .warn{color:#b00020;font-size:13px}
   /* 列印:每張記錄紙 148×105 mm(A5 的一半,即 A6 橫向);A5 直式一頁可放兩張 */
   @page{size:A5 portrait;margin:0}
+  /* 時間軸較長的記錄紙:整張轉 90°,時間由上往下、溫度由左(0)到右(1200),獨立一頁 A4 直式 */
+  @page tall{size:A4 portrait;margin:5mm}
+  .pwrap{display:none}
   @media print{
     body{background:#fff}
     .wrap{max-width:none;padding:0}
     .noprint{display:none!important}
     .paper{width:148mm;height:105mm;box-sizing:border-box;padding:1mm 0 2mm 3mm;position:relative;margin:0;border:none;overflow:visible;break-inside:avoid;page-break-inside:avoid}
-    .paper svg{width:100%!important;height:auto;max-height:99mm}
+    .paper > svg{width:100%!important;height:auto;max-height:99mm}
     .ptitle{display:block;position:absolute;top:1mm;left:13mm;font-size:8pt;margin:0;line-height:1}
+    .paper.portrait{page:tall;width:190mm;height:280mm;padding:0;break-before:page}
+    .paper.portrait > svg{display:none}
+    .paper.portrait .pwrap{display:block;position:relative;width:190mm;height:274mm;margin-top:6mm}
+    .paper.portrait .ptitle{top:0;left:0;font-size:9pt}
+    .pwrap svg{position:absolute;left:0;top:0;transform-origin:0 0}
   }
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1 class="noprint">熱處理溫度曲線記錄紙 <small style="font-weight:400;color:#888;font-size:12px">版本 12/17 17:00(依樣本隨機產生)</small></h1>
+  <h1 class="noprint">熱處理溫度曲線記錄紙 <small style="font-weight:400;color:#888;font-size:12px">版本 12/17 17:40(長時間軸可直式列印)</small></h1>
 
   <div class="panel noprint">
     <b style="font-size:14px">製程範本(按下自動帶入各段,之後可再修改)</b>
@@ -55,6 +63,13 @@
     <div class="row" style="margin-top:10px">
       <button id="rerand">🎲 再隨機一次</button>
       <label><input type="checkbox" id="rand" checked> 隨機微調(取消則用樣本中心值)</label>
+      <label>列印方向
+        <select id="pmode">
+          <option value="auto" selected>自動(時間軸超過 9 小時改直式 A4)</option>
+          <option value="l">全部橫式(A5 半張)</option>
+          <option value="p">全部直式(A4)</option>
+        </select>
+      </label>
     </div>
     <div class="row" style="margin-top:10px">
       <label>工件厚度/直徑 <input type="number" id="thick" value="25" min="1" step="1"> mm</label>
@@ -237,7 +252,7 @@ function renderAll(){
         </div>
         <div class="warn" data-warn></div>
       </div>
-      <div class="paper"><div class="ptitle">${sh.title}</div><svg viewBox="0 0 900 560" xmlns="http://www.w3.org/2000/svg"></svg></div>`;
+      <div class="paper"><div class="ptitle">${sh.title}</div><svg viewBox="0 0 900 560" xmlns="http://www.w3.org/2000/svg"></svg><div class="pwrap"><svg class="psvg" viewBox="0 0 829 560" xmlns="http://www.w3.org/2000/svg"></svg></div></div>`;
     root.appendChild(wrap);
     sh._el=wrap;
     wrap.querySelectorAll("[data-sf]").forEach(el=>el.oninput=()=>{
@@ -296,7 +311,7 @@ function renderStages(sh){
 document.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>applyPreset(b.dataset.p,false));
 $("thick").oninput=()=>{ if(preset==="normal") applyPreset(preset,true); else drawAll(); };
 $("rerand").onclick=()=>{ if(lastPreset) applyPreset(lastPreset,false); };
-["xauto","xlen","xext","yauto","tmax"].forEach(id=>$(id).oninput=drawAll);
+["xauto","xlen","xext","yauto","tmax","pmode"].forEach(id=>$(id).oninput=drawAll);
 
 /* ---------- 繪圖 ---------- */
 function hhmm(m){
@@ -327,9 +342,18 @@ function drawAll(){
     const axEnd = auto ? r.autoEnd : r.axStart+Math.max(1,+$("xlen").value||8)*60;
     const warn = (r.startMin+r.total>axEnd+0.5) ? "注意:曲線超出時間軸,請加長時間軸長度。" : (r.peak>tmax?"注意:曲線超出溫度上限。":"");
     r.sh._el.querySelector("[data-warn]").textContent=warn;
-    r.sh._el.querySelector("[data-total]").textContent="全程 "+fmtDur(r.total);
+    const hrs=(axEnd-r.axStart)/60, pm=$("pmode").value;
+    const portrait = pm==="p" || (pm==="auto" && hrs>9);
+    r.sh._el.querySelector(".paper").classList.toggle("portrait",portrait);
+    r.sh._el.querySelector("[data-total]").textContent="全程 "+fmtDur(r.total)+(portrait?"　列印:直式 A4":"");
     updateHints(r.sh);
     drawChart(r.sh._el.querySelector("svg"), r.pts, r.startMin, r.axStart, axEnd, tmax, r.sh.spread||0, $("xext").checked, r.heatEnd, r.sh.wiggle||0, r.sh.drift||0, r.sh.ph, r.sh.pd, r.sh.fr);
+    const ps=r.sh._el.querySelector(".psvg");
+    drawChart(ps, r.pts, r.startMin, r.axStart, axEnd, tmax, r.sh.spread||0, $("xext").checked, r.heatEnd, r.sh.wiggle||0, r.sh.drift||0, r.sh.ph, r.sh.pd, r.sh.fr, true);
+    // 列印直式:寬 274 mm 的圖順時針轉 90°,落在 190 mm × 274 mm 內
+    const pwMm=270, phMm=pwMm*560/829;
+    ps.style.width=pwMm+"mm"; ps.style.height=phMm.toFixed(2)+"mm";
+    ps.style.transform=`translateX(${phMm.toFixed(2)}mm) rotate(90deg)`;
   });
 }
 function updateHints(sh){
@@ -344,18 +368,18 @@ function updateHints(sh){
   });
 }
 
-function drawChart(svg, pts, startMin, axStart, axEnd, tmax, spread, extend, heatEnd, wiggle, drift, penPh, penPd, penFr){
+function drawChart(svg, pts, startMin, axStart, axEnd, tmax, spread, extend, heatEnd, wiggle, drift, penPh, penPd, penFr, fit){
   const H=560,L=60,T=22,B=52,ph=H-T-B;
   // 比例依樣本:4 小時的寬 ≈ 0~1200 °C 高的 0.96 倍(每小時 = 高 × 0.24),時間越長圖越長
   const HSCALE=0.95*1.10; // 橫軸(時間):先縮 5%、再放大 10%(累計約 +4.5%,相對於樣本比例)
   const pph=ph*0.24*HSCALE;
-  const pw=(axEnd-axStart)/60*pph;
+  const pw = fit ? 829-L-25 : (axEnd-axStart)/60*pph; // fit:整段時間縮放到固定寬度(直式列印用)
   // 圖至少寬到 A5 半張的比例(148:90),不足的部分向右延伸格線與時間,直到紙邊;
-  const W=Math.max(Math.ceil(H*145/98), Math.ceil(L+pw/HSCALE+85), Math.ceil(L+pw+30)); // 圖總寬維持不變(整體大小不變),橫軸變動由右側延伸區吸收
-  const EXT=(W-(L+pw))+40;
+  const W= fit ? 829 : Math.max(Math.ceil(H*145/98), Math.ceil(L+pw/HSCALE+85), Math.ceil(L+pw+30)); // 圖總寬維持不變(整體大小不變),橫軸變動由右側延伸區吸收
+  const EXT=(W-(L+pw))+(fit?0:40);
   svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
   svg.setAttribute("preserveAspectRatio","xMinYMin meet");
-  svg.style.width=W+"px";
+  if(!fit) svg.style.width=W+"px";
   const X=m=>L+(m-axStart)/(axEnd-axStart)*pw;
   const Y=v=>T+ph-(v/tmax)*ph;
   const font='font-family="Times New Roman,Times,serif" font-weight="400" fill="#333"';
