@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>熱處理溫度曲線記錄紙</title>
+<style>
+  body{margin:0;font-family:system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif;background:#f4f4f2;color:#222}
+  .wrap{max-width:1000px;margin:0 auto;padding:16px}
+  h1{font-size:18px;margin:0 0 12px}
+  .panel{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px;margin-bottom:12px}
+  .row{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center}
+  label{font-size:14px;display:flex;align-items:center;gap:6px}
+  input,select{font-size:15px;padding:5px;border:1px solid #bbb;border-radius:4px;background:#fff}
+  input[type=number]{width:76px}
+  button{font-size:14px;padding:6px 12px;border:1px solid #888;background:#fafafa;border-radius:4px;cursor:pointer}
+  button.pri{background:#1f3fbf;color:#fff;border-color:#1f3fbf}
+  .stage{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:8px;border:1px solid #e2e2e2;border-radius:6px;margin-top:8px;background:#fafafa}
+  .stage .no{font-weight:700;width:22px}
+  .stage .hint{font-size:13px;color:#555;margin-left:auto}
+  .sub{font-size:13px;color:#666;margin-top:8px;line-height:1.6}
+  .paper{background:#fff;border:1px solid #ccc;padding:8px;overflow-x:auto;margin-bottom:16px}
+  .ptitle{display:none;font-size:16px;margin:0 0 6px}
+  svg{display:block;height:auto;overflow:visible}
+  .warn{color:#b00020;font-size:13px}
+  /* 列印:每張記錄紙 148×105 mm(A5 的一半,即 A6 橫向);A5 直式一頁可放兩張 */
+  @page{size:A5 portrait;margin:0}
+  @media print{
+    body{background:#fff}
+    .wrap{max-width:none;padding:0}
+    .noprint{display:none!important}
+    .paper{width:148mm;height:105mm;box-sizing:border-box;padding:1mm 0 2mm 3mm;position:relative;margin:0;border:none;overflow:visible;break-inside:avoid;page-break-inside:avoid}
+    .paper svg{width:100%!important;height:auto;max-height:99mm}
+    .ptitle{display:block;position:absolute;top:1mm;left:13mm;font-size:8pt;margin:0;line-height:1}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 class="noprint">熱處理溫度曲線記錄紙 <small style="font-weight:400;color:#888;font-size:12px">版本 12/01 15:10(升溫折點、起伏、持溫漂移)</small></h1>
+
+  <div class="panel noprint">
+    <b style="font-size:14px">製程範本(按下自動帶入各段,之後可再修改)</b>
+    <div class="row" style="margin-top:8px">
+      <button data-p="anneal">退火</button>
+      <button data-p="normal">正常化</button>
+      <button data-p="quench">淬火</button>
+      <button data-p="temper">回火</button>
+      <button data-p="qt">調質(淬火、回火各一張)</button>
+      <button data-p="photo">照片範例(低溫回火)</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>工件厚度/直徑 <input type="number" id="thick" value="25" min="1" step="1"> mm</label>
+      <label><input type="checkbox" id="xauto" checked> 時間軸自動</label>
+      <label>時間軸長度 <input type="number" id="xlen" value="8" min="1" step="1"> 小時</label>
+      <label><input type="checkbox" id="xext" checked> 曲線延伸到表格邊緣</label>
+      <label><input type="checkbox" id="yauto"> 溫度上限自動</label>
+      <label>溫度上限 <input type="number" id="tmax" value="1200" step="200"> °C</label>
+      <span style="flex:1"></span>
+      <button class="pri" id="print">列印(每張 A5 的一半)</button>
+    </div>
+    <div class="sub">
+      依據:溫度為碳鋼(約 S45C)的常用值——完全退火與正常化加熱約 Ac3 以上 30~50 °C(本範本取 850 °C)、淬火 840 °C、回火 600 °C;完全退火爐冷速率約 20~40 °C/h。
+      持溫時間依丙級熱處理講義的算法:淬火 1 分/mm、正常化 1.2 分/mm、退火 2 分/mm、回火 2 分/mm + 50 分。
+      淬火、回火的設定溫度(890 / 570 °C)、起始溫度與升溫曲線依你提供的實際記錄;退火、正常化升溫取約 150 °C/h;四色線模擬記錄器多筆,升溫初期各筆有溫差、接近設定溫度時重合,顏色僅為外觀;冷卻以指數衰減函數表示(水冷、油冷、空冷、爐冷各有不同時間常數),屬示意曲線,實際請依爐內量測修改。
+    </div>
+  </div>
+
+  <div id="sheets"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+/* ---------- 冷卻介質:時間常數 τ(分,以 25mm 為基準)與終溫 Ta ---------- */
+const MED = {
+  water:{n:"水冷",tau:0.7,Ta:30},
+  oil:{n:"油冷",tau:2,Ta:60},
+  air:{n:"空冷",tau:25,Ta:25},
+  furn:{n:"爐冷(自然)",tau:240,Ta:25},
+  ctrl:{n:"控冷(線性)"}
+};
+const HEAT_RATE = 150; // °C/h
+
+let sheets = [];
+let preset = null;
+
+const heat = (to,min,shape="exp") => ({k:"heat",to,min,shape});
+const hold = min => ({k:"hold",min});
+const cool = (med,to,rate=25) => ({k:"cool",med,to,rate});
+const hmin = (from,to) => Math.max(10, Math.round(Math.abs(to-from)/HEAT_RATE*60));
+const TH = () => Math.max(1, +$("thick").value || 25);
+
+function makeSheets(name, clocks){
+  const th=TH(), Ts=20;
+  // 淬火、回火:依實際記錄(起始溫度、升溫曲線、設定溫度)
+  const q=()=>[heat(890,230,"knee"), hold(185)]; // 樣本:11:05 起,約 14:55 到 890 °C,持溫至 18:00
+  const t=()=>[heat(570,80,"knee"), hold(332)]; // 樣本:19:08 起,約 20:28 到 570 °C,持溫至 02:00
+  const c=(i,d)=>clocks&&clocks[i]||d;
+  switch(name){
+    case "anneal": return [{title:"退火",clock:c(0,"08:00"),t0:Ts,spread:30,wiggle:0,drift:1.5,stages:[heat(850,hmin(Ts,850)), hold(Math.max(30,Math.round(2*th))), cool("ctrl",600,25), cool("air",80)]}];
+    case "normal": return [{title:"正常化",clock:c(0,"08:00"),t0:Ts,spread:30,wiggle:0,drift:1.5,stages:[heat(850,hmin(Ts,850)), hold(Math.max(20,Math.round(1.2*th))), cool("air",80)]}];
+    case "quench": return [{title:"淬火",clock:c(0,"11:05"),t0:270,spread:100,wiggle:4,drift:2.5,stages:q()}];
+    case "temper": return [{title:"回火",clock:c(0,"19:08"),t0:200,spread:35,wiggle:0,drift:2.5,stages:t()}];
+    case "qt": return [{title:"調質 ① 淬火",clock:c(0,"11:05"),t0:270,spread:100,wiggle:4,drift:2.5,stages:q()},
+                       {title:"調質 ② 回火",clock:c(1,"19:08"),t0:200,spread:35,wiggle:0,drift:2.5,stages:t()}];
+    case "photo": return [{title:"低溫回火(照片範例)",clock:"16:07",t0:20,spread:10,wiggle:0,drift:1,stages:[heat(180,58,"lin"), hold(355)]}];
+  }
+}
+function applyPreset(name,keep){
+  preset=name;
+  sheets=makeSheets(name, keep? sheets.map(x=>x.clock):null);
+  renderAll(); drawAll();
+}
+
+/* ---------- 曲線計算(純函數) ---------- */
+function build(stages, T0, th){
+  const f = th/25;
+  let T=T0, t=0;
+  const pts=[[0,T,0,0]]; let heatEnd=0;
+  stages.forEach(s=>{
+    let dur=0, end=T;
+    if(s.k==="hold"){ dur=Math.max(0,+s.min||0); end=T; }
+    else if(s.k==="heat"){ dur=Math.max(0,+s.min||0); end=+s.to; }
+    else if(s.med==="ctrl"){
+      end=Math.min(+s.to,T);
+      dur=Math.max(0,(T-end)/Math.max(1,+s.rate||25)*60);
+    }else{
+      const m=MED[s.med];
+      end=Math.min(Math.max(+s.to,m.Ta+2),T);
+      dur=T>end ? m.tau*f*Math.log((T-m.Ta)/(end-m.Ta)) : 0;
+    }
+    s._dur=dur; s._end=end;
+    const T_a=T, k = s.shape==="exp4"?4:3;
+    if(s.k==="heat" && t===0) pts[0][2]=Math.max(0,end-T);
+    if(dur>1e-6){
+      const n = s.k==="hold" ? Math.max(2,Math.min(400,Math.round(dur/5))) : Math.max(30,Math.min(400,Math.round(dur)));
+      for(let i=1;i<=n;i++){
+        const x=i/n; let v;
+        if(s.k==="hold") v=T;
+        else if(s.k==="heat"){
+          if(s.shape==="lin") v=T+(end-T)*x;
+          else if(s.shape==="knee"){ // 前段快升 + 後段線性緩升,到設定溫度時出現折點(依樣本)
+            const kk=5.5, b=.25;
+            v=T+(end-T)*((1-b)*(1-Math.exp(-kk*x))/(1-Math.exp(-kk))+b*x);
+          } else v=T+(end-T)*(1-Math.exp(-k*x))/(1-Math.exp(-k));
+        }
+        else if(s.med==="ctrl") v=T+(end-T)*x;
+        else { const m=MED[s.med]; v=m.Ta+(T-m.Ta)*Math.exp(-dur*x/(m.tau*f)); }
+        pts.push([t+dur*x, i===n?end:v, s.k==='heat'?Math.max(0,end-(i===n?end:v)):0, s.k==='hold'?1:0]);
+      }
+    }else if(end!==T){ pts.push([t,end,0,0]); }
+    T=end; t+=dur;
+    if(s.k==="heat") heatEnd=t;
+  });
+  return {pts,total:t,heatEnd};
+}
+
+function fmtDur(m){ const h=Math.floor(m/60), mm=Math.round(m%60); return h? `${h} 小時 ${mm} 分` : `${mm} 分`; }
+
+/* ---------- 建立每張記錄紙的設定區與圖 ---------- */
+function renderAll(){
+  const root=$("sheets"); root.innerHTML="";
+  sheets.forEach((sh,si)=>{
+    const wrap=document.createElement("div");
+    wrap.innerHTML=`
+      <div class="panel noprint">
+        <div class="row">
+          <b style="font-size:15px">${sh.title}</b>
+          <label>開始時間 <input type="time" data-sf="clock" value="${sh.clock}"></label>
+          <label>起始溫度 <input type="number" data-sf="t0" value="${sh.t0}"> °C</label>
+          <label>各筆起始差距 <input type="number" data-sf="spread" value="${sh.spread}" min="0" max="200" step="5"> %</label>
+          <label>近設定溫度起伏 <input type="number" data-sf="wiggle" value="${sh.wiggle||0}" min="0" max="20" step="1"> °C</label>
+          <label>持溫漂移 <input type="number" data-sf="drift" value="${sh.drift||0}" min="0" max="10" step="0.5"> °C</label>
+          <span style="flex:1"></span>
+          <button data-png>下載 PNG</button>
+        </div>
+        <div data-stages></div>
+        <div class="row" style="margin-top:10px">
+          <button data-add="heat">＋ 加熱</button>
+          <button data-add="hold">＋ 持溫</button>
+          <button data-add="cool">＋ 冷卻</button>
+          <span data-total style="font-size:14px;margin-left:auto"></span>
+        </div>
+        <div class="warn" data-warn></div>
+      </div>
+      <div class="paper"><div class="ptitle">${sh.title}</div><svg viewBox="0 0 900 560" xmlns="http://www.w3.org/2000/svg"></svg></div>`;
+    root.appendChild(wrap);
+    sh._el=wrap;
+    wrap.querySelectorAll("[data-sf]").forEach(el=>el.oninput=()=>{
+      const f=el.dataset.sf; sh[f]= f==="clock"? (el.value||"00:00") : Number(el.value);
+      if(f==="t0" && preset!=="photo"){ /* 起始溫度只影響曲線 */ }
+      drawAll();
+    });
+    wrap.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{
+      const k=b.dataset.add;
+      sh.stages.push(k==="heat"?heat(600,120):k==="hold"?hold(60):cool("air",80));
+      preset=null; renderStages(sh); drawAll();
+    });
+    wrap.querySelector("[data-png]").onclick=()=>savePng(sh);
+    renderStages(sh);
+  });
+}
+
+function renderStages(sh){
+  const box=sh._el.querySelector("[data-stages]"); box.innerHTML="";
+  sh.stages.forEach((s,i)=>{
+    const d=document.createElement("div"); d.className="stage";
+    let h=`<span class="no">${i+1}</span>`;
+    h+=`<select data-f="k"><option value="heat">加熱</option><option value="hold">持溫</option><option value="cool">冷卻</option></select>`;
+    if(s.k==="heat"){
+      h+=`<label>到 <input type="number" data-f="to" value="${s.to}"> °C</label>
+          <label>時間 <input type="number" data-f="min" value="${s.min}" min="1"> 分</label>
+          <select data-f="shape"><option value="lin">線性</option><option value="exp">先快後慢(爐溫趨近)</option><option value="exp4">先快後慢(強)</option><option value="knee">快升後緩升(照樣本)</option></select>`;
+    }else if(s.k==="hold"){
+      h+=`<label>時間 <input type="number" data-f="min" value="${s.min}" min="1"> 分</label>`;
+    }else{
+      h+=`<select data-f="med">${Object.entries(MED).map(([k,m])=>`<option value="${k}">${m.n}</option>`).join("")}</select>
+          <label>到 <input type="number" data-f="to" value="${s.to}"> °C</label>`;
+      if(s.med==="ctrl") h+=`<label>速率 <input type="number" data-f="rate" value="${s.rate}" min="1"> °C/h</label>`;
+    }
+    h+=`<span class="hint" data-hint></span><button data-del>刪除</button>`;
+    d.innerHTML=h;
+    d.querySelectorAll("[data-f]").forEach(el=>{
+      const f=el.dataset.f;
+      if(el.tagName==="SELECT") el.value=s[f];
+      el.oninput=()=>{
+        preset=null;
+        if(f==="k"){
+          sh.stages[i]= el.value==="heat"?heat(s.to||600,120):el.value==="hold"?hold(60):cool("air",80);
+          renderStages(sh); drawAll(); return;
+        }
+        s[f]= el.tagName==="SELECT" ? el.value : Number(el.value);
+        if(f==="med") renderStages(sh);
+        drawAll();
+      };
+    });
+    d.querySelector("[data-del]").onclick=()=>{preset=null;sh.stages.splice(i,1);renderStages(sh);drawAll();};
+    box.appendChild(d);
+  });
+}
+
+document.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>applyPreset(b.dataset.p,false));
+$("thick").oninput=()=>{ if(preset && preset!=="photo") applyPreset(preset,true); else drawAll(); };
+["xauto","xlen","xext","yauto","tmax"].forEach(id=>$(id).oninput=drawAll);
+
+/* ---------- 繪圖 ---------- */
+function hhmm(m){
+  const day=Math.floor(m/1440), r=((m%1440)+1440)%1440;
+  return {t:String(Math.floor(r/60)).padStart(2,"0")+":"+String(Math.round(r%60)).padStart(2,"0"), day};
+}
+function drawAll(){
+  const th=TH();
+  const auto=$("xauto").checked, yauto=$("yauto").checked;
+  $("xlen").disabled=auto; $("tmax").disabled=yauto;
+  let maxLen=0,maxT=0;
+  const res=sheets.map(sh=>{
+    const [ch,cm]=(sh.clock||"00:00").split(":").map(Number);
+    const startMin=ch*60+cm;
+    const r=build(sh.stages,sh.t0,th);
+    const axStart=Math.floor(startMin/60)*60;
+    const autoEnd=Math.max(axStart+60,Math.ceil((startMin+r.total)/60)*60);
+    const peak=Math.max(...r.pts.map(p=>p[1]),0);
+    maxLen=Math.max(maxLen,(autoEnd-axStart)/60); maxT=Math.max(maxT,peak);
+    return {sh,startMin,axStart,autoEnd,peak,...r};
+  });
+  // 自動時:各張以自己的長度;手動時共用
+  const tmaxAuto=Math.max(400,Math.ceil(maxT*1.1/200)*200);
+  if(yauto) $("tmax").value=tmaxAuto;
+  if(auto && res.length===1) $("xlen").value=maxLen;
+  const tmax = yauto ? tmaxAuto : Math.max(200,Math.round((+$("tmax").value||1200)/100)*100);
+  res.forEach(r=>{
+    const axEnd = auto ? r.autoEnd : r.axStart+Math.max(1,+$("xlen").value||8)*60;
+    const warn = (r.startMin+r.total>axEnd+0.5) ? "注意:曲線超出時間軸,請加長時間軸長度。" : (r.peak>tmax?"注意:曲線超出溫度上限。":"");
+    r.sh._el.querySelector("[data-warn]").textContent=warn;
+    r.sh._el.querySelector("[data-total]").textContent="全程 "+fmtDur(r.total);
+    updateHints(r.sh);
+    drawChart(r.sh._el.querySelector("svg"), r.pts, r.startMin, r.axStart, axEnd, tmax, r.sh.spread||0, $("xext").checked, r.heatEnd, r.sh.wiggle||0, r.sh.drift||0);
+  });
+}
+function updateHints(sh){
+  const rows=sh._el.querySelector("[data-stages]").children;
+  sh.stages.forEach((s,i)=>{
+    const el=rows[i]&&rows[i].querySelector("[data-hint]"); if(!el) return;
+    let t;
+    if(s.k==="cool") t=`${fmtDur(s._dur||0)} → ${Math.round(s._end)}°C`;
+    else if(s.k==="heat"){ const prev=i? sh.stages[i-1]._end : sh.t0; t=`約 ${Math.round(Math.abs(s.to-prev)/Math.max(1,s.min)*60)} °C/h`; }
+    else t=`${Math.round(s._end)}°C`;
+    el.textContent=t;
+  });
+}
+
+function drawChart(svg, pts, startMin, axStart, axEnd, tmax, spread, extend, heatEnd, wiggle, drift){
+  const H=560,L=60,T=22,B=52,ph=H-T-B;
+  // 比例依樣本:4 小時的寬 ≈ 0~1200 °C 高的 0.96 倍(每小時 = 高 × 0.24),時間越長圖越長
+  const HSCALE=0.95*1.10; // 橫軸(時間):先縮 5%、再放大 10%(累計約 +4.5%,相對於樣本比例)
+  const pph=ph*0.24*HSCALE;
+  const pw=(axEnd-axStart)/60*pph;
+  // 圖至少寬到 A5 半張的比例(148:90),不足的部分向右延伸格線與時間,直到紙邊;
+  const W=Math.max(Math.ceil(H*145/98), Math.ceil(L+pw/HSCALE+85), Math.ceil(L+pw+30)); // 圖總寬維持不變(整體大小不變),橫軸變動由右側延伸區吸收
+  const EXT=(W-(L+pw))+40;
+  svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
+  svg.setAttribute("preserveAspectRatio","xMinYMin meet");
+  svg.style.width=W+"px";
+  const X=m=>L+(m-axStart)/(axEnd-axStart)*pw;
+  const Y=v=>T+ph-(v/tmax)*ph;
+  const font='font-family="Times New Roman,Times,serif" font-weight="400" fill="#333"';
+  let g="";
+  const steps=[60,120,180,240,360,720,1440]; // 時間標示最小為 1 小時(30 分只畫虛點線,不標示)
+  const span=axEnd-axStart;
+  const axDraw=axEnd+EXT/(pw/span); // 畫到紙邊外
+  if(extend){
+    const last=pts[pts.length-1], tEdge=axDraw-startMin;
+    if(last[0]<tEdge){ const add=[]; for(let m=last[0]+10;m<tEdge;m+=10) add.push([m,last[1],0,last[3]]); add.push([tEdge,last[1],0,last[3]]); pts=[...pts,...add]; }
+  }
+  const step=steps.find(s=>span/s<=12)||1440;
+  const minor=step>=60?step/2:0;
+  // 格內小點:縱向每 25°C、橫向每「格寬的 1/6」(30 分鐘一格 → 5 分鐘)
+  {
+    const cellMin = step>=60 ? step/2 : step;
+    const dw = pw*(cellMin/6)/(axEnd-axStart), dh = ph*25/tmax;
+    // 印刷時 <pattern> 常被降成模糊或不顯示,改為逐點畫成實心圓點
+    let d="";
+    for(let x=L+dw;x<L+pw+EXT-0.5;x+=dw){
+      for(let y=T+dh;y<T+ph-0.5;y+=dh){ d+=`M${x.toFixed(1)} ${y.toFixed(1)}h0.01`; }
+    }
+    g+=`<path d="${d}" stroke="#222" stroke-width="2.4" stroke-linecap="round" fill="none"/>`;
+  }
+  if(minor){
+    for(let m=axStart+minor;m<axDraw;m+=step){
+      const x=X(m);
+      g+=`<line x1="${x}" y1="${T}" x2="${x}" y2="${T+ph}" stroke="#222" stroke-width="2.2" stroke-dasharray="1.6 3.6" stroke-linecap="round"/>`;
+    }
+  }
+  for(let m=axStart;m<=axDraw;m+=step){
+    const x=X(m), lb=hhmm(m);
+    g+=`<line x1="${x}" y1="${T}" x2="${x}" y2="${T+ph}" stroke="#222" stroke-width="2.4" stroke-dasharray="1.6 3.6" stroke-linecap="round"/>`;
+    if(x>W-16) continue; // 超出紙面的標示不畫
+    g+=`<text x="${x}" y="${T+ph+23}" font-size="18" text-anchor="middle" ${font}>${lb.t}</text>`;
+  }
+  const lstep = tmax<=1200?100:200;
+  for(let v=0;v<=tmax;v+=100){
+    const y=Y(v), solid=v%200===0;
+    g+= solid
+      ? `<line x1="${L}" y1="${y}" x2="${L+pw+EXT}" y2="${y}" stroke="#222" stroke-width="2.4"/>`
+      : `<line x1="${L}" y1="${y}" x2="${L+pw+EXT}" y2="${y}" stroke="#222" stroke-width="2.2" stroke-dasharray="1.6 3.6" stroke-linecap="round"/>`;
+    if(v%lstep===0) g+=`<text x="${L-8}" y="${y+6}" font-size="18" text-anchor="end" ${font}>${v}</text>`;
+  }
+  // 每 4 小時(記錄紙一節)畫一條實線,並重複標示溫度刻度,如樣本
+  for(let m=axStart+240;m<axDraw;m+=240){
+    const x=X(m);
+    g+=`<line x1="${x}" y1="${T}" x2="${x}" y2="${T+ph}" stroke="#222" stroke-width="2.4"/>`;
+    for(let v=0;v<=tmax;v+=lstep){
+      g+=`<text x="${x-6}" y="${Y(v)+6}" font-size="18" text-anchor="end" ${font}>${v}</text>`;
+    }
+  }
+  // 右側不封口(記錄紙時間軸向右延伸):只畫上、左、下邊框
+  g+=`<path d="M${L+pw+EXT},${T} L${L},${T} L${L},${T+ph} L${L+pw+EXT},${T+ph}" fill="none" stroke="#222" stroke-width="2.6" stroke-linejoin="miter"/>`;
+  const cid="cp"+Math.random().toString(36).slice(2,8);
+  g+=`<clipPath id="${cid}"><rect x="${L}" y="${T}" width="${pw+EXT}" height="${ph}"/></clipPath><g clip-path="url(#${cid})">`;
+  // 四筆:黑、綠、紅、藍(藍在最上);升溫初期各筆有溫差,接近設定溫度時逐漸重合
+  const PH=[0.5,2.1,4.0,5.3], PD=[95,130,80,110];
+  [["#222",.055],["#1a9b5a",-.02],["#d62828",.09],["#1f3fbf",-.12]].forEach(([c,fr],pi)=>{
+    const d=pts.map((p,i)=>{
+      let dev=fr*(spread/100)*p[2];
+      if(c==="#d62828" && wiggle>0){ // 接近設定溫度時紅筆一小段起伏
+        const u=(p[0]-(heatEnd-30))/55; if(u>0&&u<1) dev-=wiggle*Math.sin(Math.PI*u);
+      }
+      if(p[3] && drift>0){ // 持溫時各筆微幅漂移
+        const tt=p[0]-heatEnd, ramp=Math.min(1,Math.max(0,tt/15));
+        dev+=drift*ramp*(0.6*Math.sin(2*Math.PI*tt/PD[pi]+PH[pi])+0.4*Math.sin(2*Math.PI*tt/(PD[pi]*0.37)+PH[pi]*1.7));
+      }
+      const v=Math.min(Math.max(p[1]+dev,0),tmax);
+      return (i?"L":"M")+X(startMin+p[0]).toFixed(1)+","+Y(v).toFixed(1);
+    }).join(" ");
+    g+=`<path d="${d}" fill="none" stroke="${c}" stroke-width="1.5" stroke-linejoin="round"/>`;
+  });
+  g+=`</g>`;
+  svg.innerHTML=`<rect width="${W}" height="${H}" fill="#fff"/>`+g;
+}
+
+$("print").onclick=()=>window.print();
+function savePng(sh){
+  const xml=new XMLSerializer().serializeToString(sh._el.querySelector("svg"));
+  const img=new Image();
+  img.onload=()=>{
+    const c=document.createElement("canvas");c.width=1800;c.height=1120;
+    const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);
+    x.drawImage(img,0,0,c.width,c.height);
+    const a=document.createElement("a");a.download=sh.title+".png";a.href=c.toDataURL("image/png");a.click();
+  };
+  img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(xml);
+}
+
+applyPreset("photo");
+</script>
+</body>
+</html>
