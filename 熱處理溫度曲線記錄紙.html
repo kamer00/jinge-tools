@@ -37,17 +37,24 @@
 </head>
 <body>
 <div class="wrap">
-  <h1 class="noprint">熱處理溫度曲線記錄紙 <small style="font-weight:400;color:#888;font-size:12px">版本 12/01 15:10(升溫折點、起伏、持溫漂移)</small></h1>
+  <h1 class="noprint">熱處理溫度曲線記錄紙 <small style="font-weight:400;color:#888;font-size:12px">版本 12/17 17:00(依樣本隨機產生)</small></h1>
 
   <div class="panel noprint">
     <b style="font-size:14px">製程範本(按下自動帶入各段,之後可再修改)</b>
     <div class="row" style="margin-top:8px">
-      <button data-p="anneal">退火</button>
+      <button data-p="anneal">退火(650 °C)</button>
       <button data-p="normal">正常化</button>
       <button data-p="quench">淬火</button>
       <button data-p="temper">回火</button>
       <button data-p="qt">調質(淬火、回火各一張)</button>
-      <button data-p="photo">照片範例(低溫回火)</button>
+      <button data-p="low">低溫回火</button>
+      <button data-p="dehy">去氫</button>
+      <button data-p="nitride">氮化</button>
+      <button data-p="temper700">高溫回火(700 °C)</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="rerand">🎲 再隨機一次</button>
+      <label><input type="checkbox" id="rand" checked> 隨機微調(取消則用樣本中心值)</label>
     </div>
     <div class="row" style="margin-top:10px">
       <label>工件厚度/直徑 <input type="number" id="thick" value="25" min="1" step="1"> mm</label>
@@ -62,7 +69,7 @@
     <div class="sub">
       依據:溫度為碳鋼(約 S45C)的常用值——完全退火與正常化加熱約 Ac3 以上 30~50 °C(本範本取 850 °C)、淬火 840 °C、回火 600 °C;完全退火爐冷速率約 20~40 °C/h。
       持溫時間依丙級熱處理講義的算法:淬火 1 分/mm、正常化 1.2 分/mm、退火 2 分/mm、回火 2 分/mm + 50 分。
-      淬火、回火的設定溫度(890 / 570 °C)、起始溫度與升溫曲線依你提供的實際記錄;退火、正常化升溫取約 150 °C/h;四色線模擬記錄器多筆,升溫初期各筆有溫差、接近設定溫度時重合,顏色僅為外觀;冷卻以指數衰減函數表示(水冷、油冷、空冷、爐冷各有不同時間常數),屬示意曲線,實際請依爐內量測修改。
+      各製程的溫度區間、升溫形狀、持溫時間依你提供的實際記錄樣本(淬火 890、回火 570、低溫回火 180、去氫 195、退火 650、氮化 545、高溫回火 700 °C),每按一次會在樣本附近隨機微調(溫度 ±1~2%、時間 ±10~15%、起伏與漂移各不同);正常化沒有樣本,取教科書值約 850 °C、升溫約 150 °C/h;四色線模擬記錄器多筆,升溫初期各筆有溫差、接近設定溫度時重合,顏色僅為外觀;冷卻以指數衰減函數表示(水冷、油冷、空冷、爐冷各有不同時間常數),屬示意曲線,實際請依爐內量測修改。
     </div>
   </div>
 
@@ -85,30 +92,76 @@ const HEAT_RATE = 150; // °C/h
 let sheets = [];
 let preset = null;
 
-const heat = (to,min,shape="exp") => ({k:"heat",to,min,shape});
-const hold = min => ({k:"hold",min});
+const heat = (to,min,shape="exp",ex) => ({k:"heat",to,min,shape,...ex});
+const hold = (min,ex) => ({k:"hold",min,...ex});
 const cool = (med,to,rate=25) => ({k:"cool",med,to,rate});
 const hmin = (from,to) => Math.max(10, Math.round(Math.abs(to-from)/HEAT_RATE*60));
 const TH = () => Math.max(1, +$("thick").value || 25);
 
+/* ---------- 隨機:以樣本中心值 ± 範圍(三角分佈,偏向中心) ---------- */
+const RND = () => $("rand").checked;
+const rn = (c,d,dec=0) => { if(!RND()) return c; const v=c+(Math.random()+Math.random()-1)*d; return dec? +v.toFixed(dec) : Math.round(v); };
+const toMin = t => { const [h,m]=t.split(":").map(Number); return h*60+m; };
+const toHM = m => { m=((Math.round(m)%1440)+1440)%1440; return String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0"); };
+function mk(title,clock,t0,spread,wiggle,drift,stages){
+  const r=RND(), base=[0.5,2.1,4.0,5.3], pdb=[95,130,80,110];
+  return {title,clock:toHM(clock),t0,spread,wiggle,drift,stages,
+    ph: r? base.map(()=>Math.random()*6.283) : base,
+    pd: r? pdb.map(v=>v*(0.8+0.4*Math.random())) : pdb,
+    fr: r? base.map(()=>0.8+0.4*Math.random()) : [1,1,1,1]};
+}
+const knee = () => ({kk:rn(5.5,.6,1), b:rn(.25,.04,2)});
+function mkQuench(clk, title="淬火"){
+  const hm=rn(230,20), hd=rn(185,25);
+  const sh=mk(title,clk,rn(270,30),rn(100,12),rn(4,1.5,1),rn(2.5,.7,1),
+    [heat(rn(890,8),hm,"knee",knee()), hold(hd)]);
+  sh._end=clk+hm+hd; return sh;
+}
+function mkTemper(clk, title="回火"){
+  return mk(title,clk,rn(200,30),rn(35,8),0,rn(2.5,.7,1),
+    [heat(rn(570,10),rn(80,8),"knee",knee()), hold(rn(332,30))]);
+}
+function mkSteps(){ // 氮化持溫中的小階梯(約 5~10 °C)
+  if(!RND()) return [{at:.2,d:-8},{at:.5,d:7},{at:.8,d:6}];
+  const n=3+Math.round(Math.random()), out=[];
+  for(let i=0;i<n;i++) out.push({at:.05+Math.random()*.9, d:(Math.random()<.5?-1:1)*(4+Math.random()*6)});
+  return out.sort((x,y)=>x.at-y.at);
+}
+
 function makeSheets(name, clocks){
-  const th=TH(), Ts=20;
-  // 淬火、回火:依實際記錄(起始溫度、升溫曲線、設定溫度)
-  const q=()=>[heat(890,230,"knee"), hold(185)]; // 樣本:11:05 起,約 14:55 到 890 °C,持溫至 18:00
-  const t=()=>[heat(570,80,"knee"), hold(332)]; // 樣本:19:08 起,約 20:28 到 570 °C,持溫至 02:00
-  const c=(i,d)=>clocks&&clocks[i]||d;
+  const th=TH();
+  const clk=(i,def,rng)=> clocks&&clocks[i] ? toMin(clocks[i]) : rn(def,rng);
   switch(name){
-    case "anneal": return [{title:"退火",clock:c(0,"08:00"),t0:Ts,spread:30,wiggle:0,drift:1.5,stages:[heat(850,hmin(Ts,850)), hold(Math.max(30,Math.round(2*th))), cool("ctrl",600,25), cool("air",80)]}];
-    case "normal": return [{title:"正常化",clock:c(0,"08:00"),t0:Ts,spread:30,wiggle:0,drift:1.5,stages:[heat(850,hmin(Ts,850)), hold(Math.max(20,Math.round(1.2*th))), cool("air",80)]}];
-    case "quench": return [{title:"淬火",clock:c(0,"11:05"),t0:270,spread:100,wiggle:4,drift:2.5,stages:q()}];
-    case "temper": return [{title:"回火",clock:c(0,"19:08"),t0:200,spread:35,wiggle:0,drift:2.5,stages:t()}];
-    case "qt": return [{title:"調質 ① 淬火",clock:c(0,"11:05"),t0:270,spread:100,wiggle:4,drift:2.5,stages:q()},
-                       {title:"調質 ② 回火",clock:c(1,"19:08"),t0:200,spread:35,wiggle:0,drift:2.5,stages:t()}];
-    case "photo": return [{title:"低溫回火(照片範例)",clock:"16:07",t0:20,spread:10,wiggle:0,drift:1,stages:[heat(180,58,"lin"), hold(355)]}];
+    case "anneal": { // 樣本:650 °C,記錄 11:28 起自約 200 °C 前快後慢升溫,持溫 12 小時,降溫約 110 °C/h
+      const hm=rn(95,12);
+      return [mk("退火",clk(0,688,45),rn(200,20),rn(30,6),0,rn(.8,.3,1),
+        [heat(rn(650,8),hm,"exp4",{kexp:rn(4,.4,1)}), hold(rn(720,40)), cool("ctrl",80,rn(110,10))])]; }
+    case "normal": // 無樣本:教科書值
+      return [mk("正常化",clk(0,480,60),20,30,0,1.5,
+        [heat(rn(850,8),hmin(20,850)), hold(Math.max(20,Math.round(rn(1.2*th,.12*th)))), cool("air",80)])];
+    case "quench": return [mkQuench(clk(0,665,45))];
+    case "temper": return [mkTemper(clk(0,1148,60))];
+    case "qt": { // 調質:淬火、回火各一張,沿用原樣本;回火約在淬火持溫結束後 1 小時多開始
+      const q=mkQuench(clk(0,665,45),"調質 ① 淬火");
+      const tc = clocks&&clocks[1] ? toMin(clocks[1]) : q._end + rn(68,25);
+      return [q, mkTemper(tc,"調質 ② 回火")]; }
+    case "low": // 樣本:20→180 °C 約 58 分線性,持溫約 355 分
+      return [mk("低溫回火",clk(0,967,60),rn(20,5),rn(10,3),0,rn(1,.3,1),
+        [heat(rn(180,10),rn(58,6),"lin"), hold(rn(355,30))])];
+    case "dehy": // 樣本:約 20→195 °C 約 62 分線性,持溫至少約 7 小時(取約 8 小時)
+      return [mk("去氫",clk(0,785,60),rn(20,5),rn(10,3),0,rn(.8,.3,1),
+        [heat(rn(195,6),rn(62,6),"lin"), hold(rn(480,60))])];
+    case "nitride": // 樣本:約 60→545 °C 約 2~3 小時前快後慢,持溫約 70 小時,有數個小階梯
+      return [mk("氮化",clk(0,993,60),rn(60,15),rn(5,2),0,rn(.5,.2,1),
+        [heat(rn(545,6),rn(150,30),"exp4",{kexp:rn(4,.5,1)}), hold(rn(4200,300),{steps:mkSteps()})])];
+    case "temper700": // 報告表:700 °C,升溫約 7.5 小時線性,恆溫 12 小時,降溫約 92 °C/h
+      return [mk("高溫回火(700 °C)",clk(0,480,120),rn(20,5),rn(8,3),0,rn(.8,.3,1),
+        [heat(rn(700,10),rn(450,40),"lin"), hold(rn(720,40)), cool("ctrl",80,rn(92,6))])];
   }
 }
+let lastPreset = null;
 function applyPreset(name,keep){
-  preset=name;
+  preset=name; lastPreset=name;
   sheets=makeSheets(name, keep? sheets.map(x=>x.clock):null);
   renderAll(); drawAll();
 }
@@ -120,7 +173,7 @@ function build(stages, T0, th){
   const pts=[[0,T,0,0]]; let heatEnd=0;
   stages.forEach(s=>{
     let dur=0, end=T;
-    if(s.k==="hold"){ dur=Math.max(0,+s.min||0); end=T; }
+    if(s.k==="hold"){ dur=Math.max(0,+s.min||0); end=T+(s.steps?s.steps.reduce((a,z)=>a+z.d,0):0); }
     else if(s.k==="heat"){ dur=Math.max(0,+s.min||0); end=+s.to; }
     else if(s.med==="ctrl"){
       end=Math.min(+s.to,T);
@@ -131,17 +184,17 @@ function build(stages, T0, th){
       dur=T>end ? m.tau*f*Math.log((T-m.Ta)/(end-m.Ta)) : 0;
     }
     s._dur=dur; s._end=end;
-    const T_a=T, k = s.shape==="exp4"?4:3;
+    const T_a=T, k = s.kexp || (s.shape==="exp4"?4:3);
     if(s.k==="heat" && t===0) pts[0][2]=Math.max(0,end-T);
     if(dur>1e-6){
       const n = s.k==="hold" ? Math.max(2,Math.min(400,Math.round(dur/5))) : Math.max(30,Math.min(400,Math.round(dur)));
       for(let i=1;i<=n;i++){
         const x=i/n; let v;
-        if(s.k==="hold") v=T;
+        if(s.k==="hold"){ v=T; if(s.steps) s.steps.forEach(z=>{ v+=z.d*Math.min(1,Math.max(0,(x-z.at)/0.004)); }); }
         else if(s.k==="heat"){
           if(s.shape==="lin") v=T+(end-T)*x;
           else if(s.shape==="knee"){ // 前段快升 + 後段線性緩升,到設定溫度時出現折點(依樣本)
-            const kk=5.5, b=.25;
+            const kk=s.kk||5.5, b=s.b||.25;
             v=T+(end-T)*((1-b)*(1-Math.exp(-kk*x))/(1-Math.exp(-kk))+b*x);
           } else v=T+(end-T)*(1-Math.exp(-k*x))/(1-Math.exp(-k));
         }
@@ -241,7 +294,8 @@ function renderStages(sh){
 }
 
 document.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>applyPreset(b.dataset.p,false));
-$("thick").oninput=()=>{ if(preset && preset!=="photo") applyPreset(preset,true); else drawAll(); };
+$("thick").oninput=()=>{ if(preset==="normal") applyPreset(preset,true); else drawAll(); };
+$("rerand").onclick=()=>{ if(lastPreset) applyPreset(lastPreset,false); };
 ["xauto","xlen","xext","yauto","tmax"].forEach(id=>$(id).oninput=drawAll);
 
 /* ---------- 繪圖 ---------- */
@@ -275,7 +329,7 @@ function drawAll(){
     r.sh._el.querySelector("[data-warn]").textContent=warn;
     r.sh._el.querySelector("[data-total]").textContent="全程 "+fmtDur(r.total);
     updateHints(r.sh);
-    drawChart(r.sh._el.querySelector("svg"), r.pts, r.startMin, r.axStart, axEnd, tmax, r.sh.spread||0, $("xext").checked, r.heatEnd, r.sh.wiggle||0, r.sh.drift||0);
+    drawChart(r.sh._el.querySelector("svg"), r.pts, r.startMin, r.axStart, axEnd, tmax, r.sh.spread||0, $("xext").checked, r.heatEnd, r.sh.wiggle||0, r.sh.drift||0, r.sh.ph, r.sh.pd, r.sh.fr);
   });
 }
 function updateHints(sh){
@@ -290,7 +344,7 @@ function updateHints(sh){
   });
 }
 
-function drawChart(svg, pts, startMin, axStart, axEnd, tmax, spread, extend, heatEnd, wiggle, drift){
+function drawChart(svg, pts, startMin, axStart, axEnd, tmax, spread, extend, heatEnd, wiggle, drift, penPh, penPd, penFr){
   const H=560,L=60,T=22,B=52,ph=H-T-B;
   // 比例依樣本:4 小時的寬 ≈ 0~1200 °C 高的 0.96 倍(每小時 = 高 × 0.24),時間越長圖越長
   const HSCALE=0.95*1.10; // 橫軸(時間):先縮 5%、再放大 10%(累計約 +4.5%,相對於樣本比例)
@@ -359,8 +413,9 @@ function drawChart(svg, pts, startMin, axStart, axEnd, tmax, spread, extend, hea
   const cid="cp"+Math.random().toString(36).slice(2,8);
   g+=`<clipPath id="${cid}"><rect x="${L}" y="${T}" width="${pw+EXT}" height="${ph}"/></clipPath><g clip-path="url(#${cid})">`;
   // 四筆:黑、綠、紅、藍(藍在最上);升溫初期各筆有溫差,接近設定溫度時逐漸重合
-  const PH=[0.5,2.1,4.0,5.3], PD=[95,130,80,110];
-  [["#222",.055],["#1a9b5a",-.02],["#d62828",.09],["#1f3fbf",-.12]].forEach(([c,fr],pi)=>{
+  const PH=penPh||[0.5,2.1,4.0,5.3], PD=penPd||[95,130,80,110];
+  [["#222",.055],["#1a9b5a",-.02],["#d62828",.09],["#1f3fbf",-.12]].forEach(([c,f0],pi)=>{
+    const fr=f0*(penFr?penFr[pi]:1);
     const d=pts.map((p,i)=>{
       let dev=fr*(spread/100)*p[2];
       if(c==="#d62828" && wiggle>0){ // 接近設定溫度時紅筆一小段起伏
@@ -392,7 +447,7 @@ function savePng(sh){
   img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(xml);
 }
 
-applyPreset("photo");
+applyPreset("qt");
 </script>
 </body>
 </html>
